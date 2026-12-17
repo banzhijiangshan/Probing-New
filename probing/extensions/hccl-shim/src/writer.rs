@@ -198,8 +198,8 @@ impl HcclWriter {
             Value::U64(op.alg_type),
             Value::U64(op.count),
             Value::I32(op.data_type as i32),
-            Value::I32(op.relay as i32),
-            Value::I32(op.retry as i32),
+            Value::I32((op.flags & 1) as i32),
+            Value::I32(((op.flags >> 1) & 1) as i32),
             Value::I32(header.type_id as i32),
         ]);
     }
@@ -350,6 +350,7 @@ mod tests {
 
         let mut w = HcclWriter::new();
         let header = MsprofAdditionalInfoHeader {
+            magic: 0x5a5a,
             level: 1,
             type_id: 0,
             thread_id: 42,
@@ -375,6 +376,7 @@ mod tests {
 
         let mut w = HcclWriter::new();
         let header = MsprofCompactInfoHeader {
+            magic: 0x5a5a,
             level: 2,
             type_id: 100,
             thread_id: 7,
@@ -422,6 +424,7 @@ mod tests {
 
         let mut w = HcclWriter::new();
         let header = MsprofAdditionalInfoHeader {
+            magic: 0x5a5a,
             level: 2,
             type_id: 200,
             thread_id: 1,

@@ -162,7 +162,12 @@ pub fn classify_api_event(level: u16, type_id: u32, item_id: u64) -> &'static st
         };
     }
     match level {
-        0 | 1 => "host_acl",
+        0 | 1 | 20000 => "host_acl",
+        5500 => match type_id {
+            0x010001 => "task_master",
+            0x010002 => "task_slave",
+            _ => "hccl_node",
+        },
         2 => "node_launch",
         3 => match type_id {
             2 => "task_slave",

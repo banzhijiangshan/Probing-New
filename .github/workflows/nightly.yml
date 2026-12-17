@@ -55,7 +55,7 @@ jobs:
       - name: Prepare wheel bundle
         run: |
           make frontend
-          make wheel-bundle nccl-profiler-lib
+          make wheel-bundle nccl-profiler-lib hccl-shim-lib
 
       - name: Apply nightly local version (PEP 440)
         run: python scripts/ci/set_nightly_local_version.py "${{ needs.meta.outputs.local_version }}"

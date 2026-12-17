@@ -56,6 +56,9 @@ def verify_wheel(wheel: Path) -> list[str]:
         if legacy_web:
             missing.append("legacy probing/bundled_web files must not be shipped")
 
+        if "linux" in wheel.name and "probing/shim/hccl/libprofapi.so" not in names:
+            missing.append("probing/shim/hccl/libprofapi.so")
+
         native = _native_extension(names)
         if native is None:
             missing.append("probing/_core native extension")

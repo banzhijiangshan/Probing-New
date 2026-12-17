@@ -21,7 +21,6 @@ pub struct MsprofHcclInfo {
     pub notify_id: u64,
     pub stage: u32,
     pub role: u32,
-    pub _pad: u32,
     pub duration_estimated: f64,
     pub src_addr: u64,
     pub dst_addr: u64,
@@ -31,6 +30,7 @@ pub struct MsprofHcclInfo {
     pub link_type: u32,
     pub transport_type: u32,
     pub rdma_type: u32,
+    pub reserve2: u32,
 }
 
 pub const MSPROF_HCCL_INFO_MIN: usize = size_of::<MsprofHcclInfo>();
@@ -39,8 +39,8 @@ pub const MSPROF_HCCL_INFO_MIN: usize = size_of::<MsprofHcclInfo>();
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct MsprofApi {
+    pub magic: u16,
     pub level: u16,
-    pub reserve: u16,
     pub type_id: u32,
     pub thread_id: u32,
     pub reserve2: u32,
@@ -55,7 +55,8 @@ pub const MSPROF_API_SIZE: usize = size_of::<MsprofApi>();
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct MsprofBlobHeader {
-    pub level: u32,
+    pub magic: u16,
+    pub level: u16,
     pub type_id: u32,
     pub thread_id: u32,
     pub data_len: u32,
@@ -69,13 +70,11 @@ pub const MSPROF_BLOB_HEADER: usize = size_of::<MsprofBlobHeader>();
 pub const MSPROF_ADDITIONAL_HEADER: usize = MSPROF_BLOB_HEADER;
 
 /// `CallMsprofReportHostHcclOpInfo` payload inside MsprofCompactInfo.data.
-#[repr(C)]
+#[repr(C, packed)]
 #[derive(Clone, Copy, Default)]
 pub struct MsprofHCCLOPInfo {
-    pub relay: u32,
-    pub retry: u32,
-    pub data_type: u32,
-    pub _pad: u32,
+    pub flags: u8,
+    pub data_type: u8,
     pub alg_type: u64,
     pub count: u64,
     pub group_name: u64,
@@ -83,15 +82,12 @@ pub struct MsprofHCCLOPInfo {
 
 pub const MSPROF_HCCL_OP_INFO_MIN: usize = size_of::<MsprofHCCLOPInfo>();
 
-/// `CallMsprofReportContextIdInfo` payload.
-#[repr(C)]
+/// Range of context IDs decoded from CANN's packed, counted array.
 #[derive(Clone, Copy, Default)]
 pub struct MsprofContextIdInfo {
     pub ctx_id_num: u32,
     pub ctx_ids: [u32; 2],
 }
-
-pub const MSPROF_CONTEXT_ID_INFO: usize = size_of::<MsprofContextIdInfo>();
 
 /// Prefix of `ProfilingDeviceCommResInfo` from hccl_communicator_host.cc.
 #[repr(C)]
@@ -161,10 +157,25 @@ pub fn read_hccl_op_info(data: *const u8, data_len: u32) -> Option<MsprofHCCLOPI
 }
 
 pub fn read_context_id_info(data: *const u8, data_len: u32) -> Option<MsprofContextIdInfo> {
-    if data.is_null() || (data_len as usize) < MSPROF_CONTEXT_ID_INFO {
+    // Packed CANN layout: u64 opName, u32 ctxIdNum, up to 55 u32 IDs.
+    if data.is_null() || data_len < 12 {
         return None;
     }
-    Some(unsafe { std::ptr::read_unaligned(data as *const MsprofContextIdInfo) })
+    let bytes = unsafe { std::slice::from_raw_parts(data, data_len as usize) };
+    let count = u32::from_ne_bytes(bytes[8..12].try_into().ok()?);
+    if count > 55 {
+        return None;
+    }
+    let ids = bytes.get(12..12 + count as usize * 4)?;
+    let mut bounds = [u32::MAX, 0];
+    for id in ids.chunks_exact(4) {
+        let value = u32::from_ne_bytes(id.try_into().ok()?);
+        bounds = [bounds[0].min(value), bounds[1].max(value)];
+    }
+    Some(MsprofContextIdInfo {
+        ctx_id_num: count,
+        ctx_ids: if count == 0 { [0, 0] } else { bounds },
+    })
 }
 
 pub struct Mc2CommInfo {
@@ -263,7 +274,9 @@ mod tests {
     #[test]
     fn hccl_info_size_sane() {
         const {
-            assert!(MSPROF_HCCL_INFO_MIN >= 96 && MSPROF_HCCL_INFO_MIN <= 256);
+            assert!(MSPROF_HCCL_INFO_MIN == 120);
+            assert!(MSPROF_HCCL_OP_INFO_MIN == 26);
+            assert!(std::mem::offset_of!(MsprofHcclInfo, data_size) == 88);
         }
     }
 

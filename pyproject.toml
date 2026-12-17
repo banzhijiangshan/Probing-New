@@ -119,6 +119,7 @@ include = [
     "probing_hook.py",
     "probing/**/*.py",
     "probing/libs/*",
+    "probing/shim/hccl/libprofapi.so",
     "probing/bundled_skills/**",
 ]
 
