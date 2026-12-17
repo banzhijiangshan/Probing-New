@@ -47,6 +47,10 @@ probing/torchrun/<run_id>/master
 probing/torchrun/<run_id>/node/<group_rank>/local0
 ```
 
+Probing 客户端将 TCPStore 的 VALIDATE、校验值与 PING 合并写入，兼容 PyTorch 2.9
+的默认 libuv 后端。握手阶段若连接被关闭，可在发送读写请求前重连一次。验收时应把
+已登记 rank 与作业预期成员对照，查询的 `partial` 标记只反映已参与查询的成员。
+
 它与 torch rendezvous 共用 endpoint，但不读写 rendezvous key。`PUT /apis/nodes` 按 rank
 合并 heartbeat；`GET /apis/nodes` 和 `cluster.nodes` 返回排序后的当前快照。
 
