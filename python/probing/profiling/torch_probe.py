@@ -165,15 +165,18 @@ def _iter_tensors(output):
             yield from _iter_tensors(item)
 
 
-# Detect and set the appropriate backend (CUDA or MPS).
+# Detect the active accelerator once, on first use.
 # Resolved lazily so ``configure()`` works before ``torch`` is installed/imported.
 def _get_backend():
     """Detect and return the appropriate PyTorch backend module."""
     import torch
 
-    if torch.cuda.is_available():
-        return torch.cuda
-    elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+    from probing.timing.backend import accelerator_module
+
+    accel = accelerator_module(torch)
+    if accel is not None:
+        return accel
+    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
         return torch.mps
     else:
         return None
@@ -642,7 +645,18 @@ def mem_stats() -> TorchTrace:
         )
 
     be = torch_backend()
-    if be == torch.cuda:
+    if be is getattr(torch, "npu", None) and hasattr(be, "memory_stats_as_nested_dict"):
+        # torch_npu's scalar getters each fetch and flatten the same full snapshot.
+        stats = be.memory_stats_as_nested_dict()
+        allocated = stats.get("allocated_bytes", {}).get("all", {})
+        reserved = stats.get("reserved_bytes", {}).get("all", {})
+        return TorchTrace(
+            allocated=allocated.get("current", 0) / MB,
+            cached=reserved.get("current", 0) / MB,
+            max_allocated=allocated.get("peak", 0) / MB,
+            max_cached=reserved.get("peak", 0) / MB,
+        )
+    if be is torch.cuda or be is getattr(torch, "npu", None):
         return TorchTrace(
             allocated=be.memory_allocated() / MB,
             cached=be.memory_reserved() / MB,
@@ -1506,6 +1520,10 @@ class TorchProbe(BaseTracer, Timer, Sampler, PythonTracer, VariableTracer):
         if stage == "pre forward":
             self._sampled_mods_this_step.add(id(mod))
 
+        if not stage.startswith("pre"):
+            self._complete_post_stage(mod, stage)
+            return
+
         record = mem_stats()
         self._stamp_step_role(record)
         record.seq = self.offset()
@@ -1516,31 +1534,29 @@ class TorchProbe(BaseTracer, Timer, Sampler, PythonTracer, VariableTracer):
 
         emit_trace_span = self._should_emit_trace_span(mod, span_phase)
 
-        if stage.startswith("pre"):
-            record.time_offset = self.begin_timing(mod, stage)
-            span_cm = None
-            if emit_trace_span:
-                span_kwargs = dict(
-                    module=module_name_str,
-                    stage=mapped_stage,
-                    seq=record.seq,
-                    source="torch_probe",
-                )
-                if is_training_phase(span_phase):
-                    span_cm = span(module_name_str, phase=span_phase, **span_kwargs)
-                else:
-                    span_cm = span(module_name_str, **span_kwargs)
-                span_cm.__enter__()
-            self._open_spans[span_key] = (
-                span_cm,
-                mod,
-                stage,
-                record.allocated,
-                record.max_allocated,
+        record.time_offset = self.begin_timing(mod, stage)
+        span_cm = None
+        if emit_trace_span:
+            span_kwargs = dict(
+                module=module_name_str,
+                stage=mapped_stage,
+                seq=record.seq,
+                source="torch_probe",
             )
-            self.pending.append(DelayedRecord(record, None))
-        else:
-            self._complete_post_stage(mod, stage)
+            if is_training_phase(span_phase):
+                span_cm = span(module_name_str, phase=span_phase, **span_kwargs)
+            else:
+                span_cm = span(module_name_str, **span_kwargs)
+            span_cm.__enter__()
+        self._open_spans[span_key] = (
+            span_cm,
+            mod,
+            stage,
+            record.allocated,
+            record.max_allocated,
+        )
+        self.pending.append(DelayedRecord(record, None))
+
 
     @staticmethod
     def _deferred_events_ready(dr) -> bool:

@@ -19,6 +19,8 @@ from typing import List, Optional, Tuple
 import torch
 import torch.distributed as dist
 
+from probing.timing.backend import accelerator_module
+
 from .record import (
     CommRecordMode,
     begin_comm_span,
@@ -135,7 +137,7 @@ class CollectiveTracer:
         self.trace_data = []
         self.original_functions = {}
         self.hooked_functions = {}
-        self.has_cuda = torch.cuda.is_available()
+        self._accelerator = accelerator_module(torch)
         for func_name in function_names:
             if hasattr(dist, func_name):
                 self.hooked_functions[func_name] = getattr(dist, func_name)
@@ -165,8 +167,8 @@ class CollectiveTracer:
             return False
 
     def _maybe_sync(self) -> None:
-        if self.cuda_sync and self.has_cuda:
-            _cuda_sync()
+        if self.cuda_sync and self._accelerator is not None:
+            self._accelerator.synchronize()
 
     def _log(self, message):
         if not self._logged_active and self._should_trace():
@@ -433,7 +435,3 @@ class CollectiveTracer:
                 writer.writerow(row)
 
         self._log(f"Exported trace data to {filename}")
-
-
-def _cuda_sync():
-    torch.cuda.synchronize()

@@ -104,7 +104,7 @@ def compile_key_averages(
     aggs: dict[tuple[str, str], _BucketAgg] = {}
     for event in events:
         name = _event_name(event)
-        kind = _bucket_kind_for_name(name)
+        kind = getattr(event, "bucket_kind", None) or _bucket_kind_for_name(name)
         key = (kind, name)
         agg = aggs.get(key)
         if agg is None:

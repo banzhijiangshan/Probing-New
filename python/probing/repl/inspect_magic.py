@@ -397,18 +397,22 @@ Examples:
         try:
             import torch
 
-            if not torch.cuda.is_available():
+            from probing.timing.backend import accelerator_module
+
+            accel = accelerator_module(torch)
+            if accel is None:
                 print("CUDA is not available on this system.")
                 return
 
-            output = ["CUDA Memory Status:"]
+            label = "CUDA" if accel is torch.cuda else "NPU"
+            output = [f"{label} Memory Status:"]
             output.append("")
 
-            for i in range(torch.cuda.device_count()):
-                device_name = torch.cuda.get_device_name(i)
-                allocated = torch.cuda.memory_allocated(i) / (1024**3)
-                reserved = torch.cuda.memory_reserved(i) / (1024**3)
-                max_allocated = torch.cuda.max_memory_allocated(i) / (1024**3)
+            for i in range(accel.device_count()):
+                device_name = accel.get_device_name(i)
+                allocated = accel.memory_allocated(i) / (1024**3)
+                reserved = accel.memory_reserved(i) / (1024**3)
+                max_allocated = accel.max_memory_allocated(i) / (1024**3)
 
                 output.append(f"Device {i}: {device_name}")
                 output.append(f"  Allocated:     {allocated:.2f} GB")

@@ -139,10 +139,15 @@ def _dump_nccl_trace(
 
     c10d = getattr(getattr(torch, "_C", None), "_distributed_c10d", None)
     dump = getattr(c10d, "_dump_nccl_trace", None)
+    if getattr(torch, "npu", None) is not None and torch.npu.is_available():
+        import torch_npu
+
+        hccl = getattr(torch_npu._C, "_distributed_c10d", None)
+        dump = getattr(hccl, "_dump_hccl_trace", None)
     if dump is None:
         raise RuntimeError(
             "PyTorch Flight Recorder API is unavailable "
-            "(requires torch._C._distributed_c10d._dump_nccl_trace, PyTorch >= 2.5)"
+            "(requires the NCCL or HCCL Flight Recorder)"
         )
 
     try:

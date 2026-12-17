@@ -121,6 +121,7 @@ def test_status_reflects_controller(monkeypatch):
         True,
     )
     mock_torch = MagicMock()
+    mock_torch.npu.is_available.return_value = False
     mock_torch.cuda.is_available.return_value = False
     mock_torch.profiler.profile.return_value = mock_profile
     monkeypatch.setattr("probing.profiling.torch_profiler.controller.torch", mock_torch)
@@ -147,6 +148,7 @@ def test_double_start_raises(monkeypatch):
         True,
     )
     mock_torch = MagicMock()
+    mock_torch.npu.is_available.return_value = False
     mock_torch.cuda.is_available.return_value = False
     mock_torch.profiler.profile.return_value = mock_profile
     monkeypatch.setattr("probing.profiling.torch_profiler.controller.torch", mock_torch)

@@ -34,7 +34,7 @@ def dev_name(device: int) -> str:
     return f"{bk}:{device}" if bk != "cpu" else "cpu"
 
 
-def _accelerator_module(torch):
+def accelerator_module(torch):
     """Return the ``torch.cuda``/``torch.npu`` module, or ``None`` on CPU."""
     bk = backend(torch)
     if bk == "npu":
@@ -50,7 +50,7 @@ def event_pair(torch, device):
     Returns ``None`` when the backend has no timing events (e.g. CPU), which
     signals callers to fall back to a host-side timer.
     """
-    accel = _accelerator_module(torch)
+    accel = accelerator_module(torch)
     if accel is None:
         return None
 

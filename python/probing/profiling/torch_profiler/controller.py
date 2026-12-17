@@ -15,7 +15,7 @@ import threading
 import time
 from typing import Any, Optional
 
-from .adaptor import compile_from_profiler
+from .adaptor import compile_from_profiler, compile_key_averages
 from .session_store import CaptureRecord, get_session_store
 
 logger = logging.getLogger(__name__)
@@ -53,6 +53,8 @@ class ProfilerController:
         self._cached_timeline: Optional[str] = None
         self._timeline_exported = False
         self._running = False
+        self._ascend = False
+        self._entered = False
 
     @property
     def is_running(self) -> bool:
@@ -84,13 +86,21 @@ class ProfilerController:
             self._started_at_us = _now_us()
             self._cached_timeline = None
             self._timeline_exported = False
-            self._running = True
+            self._entered = False
+            from probing.timing.backend import backend
 
-            activities = [torch.profiler.ProfilerActivity.CPU]
-            if torch.cuda.is_available():
-                activities.append(torch.profiler.ProfilerActivity.CUDA)
+            self._ascend = backend(torch) == "npu"
+            if self._ascend:
+                from torch_npu import profiler as api
 
-            self._profiler = torch.profiler.profile(
+                activities = [api.ProfilerActivity.CPU, api.ProfilerActivity.NPU]
+            else:
+                api = torch.profiler
+                activities = [api.ProfilerActivity.CPU]
+                if torch.cuda.is_available():
+                    activities.append(api.ProfilerActivity.CUDA)
+
+            self._profiler = api.profile(
                 record_shapes=True,
                 with_stack=True,
                 with_flops=True,
@@ -107,13 +117,20 @@ class ProfilerController:
                 with controller._lock:
                     if controller._profiler is None or not controller._running:
                         return
-                    if controller._step_count == 0:
-                        controller._profiler.__enter__()
+                    if not controller._entered:
+                        try:
+                            controller._profiler.__enter__()
+                        except RuntimeError as exc:
+                            controller._finalize_capture(status="failed", error=str(exc))
+                            return
+                        controller._entered = True
                         logger.info(
                             "torch profiler started (trigger=%s, steps=%d)",
                             controller._trigger,
                             controller._steps_target,
                         )
+                        if controller._ascend:
+                            return  # Collect the interval up to the next optimizer step.
                     if controller._step_count >= controller._steps_target:
                         return
                     try:
@@ -125,6 +142,7 @@ class ProfilerController:
                         controller._finalize_capture(status="failed", error=str(exc))
 
             self._hook_handle = register_optimizer_step_post_hook(profiler_step_hook)
+            self._running = True
 
     def stop(self) -> Optional[str]:
         """Stop early; returns capture_id when a capture was materialized."""
@@ -190,9 +208,7 @@ class ProfilerController:
         if self._hook_handle is None:
             return
         try:
-            from torch.optim.optimizer import remove_optimizer_step_post_hook
-
-            remove_optimizer_step_post_hook(self._hook_handle)
+            self._hook_handle.remove()
         except Exception as exc:
             logger.debug("failed to remove optimizer hook: %s", exc)
         self._hook_handle = None
@@ -214,21 +230,46 @@ class ProfilerController:
         capture: Optional[CaptureRecord] = None
         if profiler is not None:
             try:
-                profiler.__exit__(None, None, None)
+                if self._entered or not self._ascend:
+                    profiler.__exit__(None, None, None)
             except Exception as exc:
                 logger.debug("profiler exit: %s", exc)
                 if status == "completed":
                     status = "failed"
                     error = error or str(exc)
             try:
-                capture, hotspots = compile_from_profiler(
-                    profiler,
+                capture_args = dict(
                     trigger=trigger,
                     steps_profiled=steps_done,
                     started_at_us=started,
+                    ended_at_us=_now_us(),
                     status=status,
                     error=error,
                 )
+                if self._ascend:
+                    from .ascend import trace_events
+
+                    events = []
+                    try:
+                        if not self._entered:
+                            raise ValueError(error or "capture stopped before first optimizer step")
+                        with tempfile.TemporaryDirectory() as directory:
+                            path = os.path.join(directory, "trace.json")
+                            profiler.export_chrome_trace(path)
+                            with open(path, encoding="utf-8") as handle:
+                                trace = json.load(handle)
+                        if isinstance(trace, list):
+                            trace = {"traceEvents": trace}
+                        events = trace_events(trace["traceEvents"])
+                        if not events:
+                            raise ValueError("Ascend trace contains no operator or device events")
+                        self._cached_timeline = json.dumps(trace)
+                        self._timeline_exported = True
+                    except Exception as exc:
+                        capture_args.update(status="failed", error=str(exc))
+                    capture, hotspots = compile_key_averages(events, **capture_args)
+                else:
+                    capture, hotspots = compile_from_profiler(profiler, **capture_args)
                 get_session_store().add_capture(capture, hotspots)
                 logger.info(
                     "profile capture %s: %d hotspots, step=%d status=%s",

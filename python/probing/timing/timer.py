@@ -1,11 +1,4 @@
-"""Time accelerator workloads with stream-value-gated CUDA events.
-
-This is the ``cuda_event_wait_value32_ffi`` method: a stream-value gate (see
-:mod:`probing.timing.gates`) holds the start event, workload, and end event in
-the queue until the host releases a device-side flag, so the measured window
-excludes host enqueue latency. It requires a CUDA device that supports driver
-stream memory operations; there is no fallback timer.
-"""
+"""Measure asynchronous device work using a CUDA stream-value gate or NPU external event."""
 
 from __future__ import annotations
 
@@ -27,31 +20,45 @@ class TimingRecord:
 
 
 class AcceleratorTimer:
-    """Time workloads on a CUDA device using a stream-value gate."""
+    """Time workloads on the selected device, excluding host enqueue latency."""
 
     def __init__(self, torch, device: int):
         self._torch = torch
         self._device = device
-        self._gate = acquire_gate(torch, device)
+        npu = getattr(torch, "npu", None)
+        self._release_stream = None
+        if npu is not None and npu.is_available():
+            with npu.device(device):
+                self._release_stream = npu.Stream()
+            self._gate = None
+        else:
+            self._gate = acquire_gate(torch, device)
 
     @property
     def method(self) -> str:
-        return METHOD
+        return "npu_external_event" if self._release_stream is not None else METHOD
 
     def run(self, fn, *args, **kwargs) -> TimingRecord:
         """Run one workload and return its :class:`TimingRecord`."""
         start, end, stream = event_pair(self._torch, self._device)
-        self._gate.reset(stream)
-        self._gate.block(stream)
+        if self._release_stream is None:
+            self._gate.reset(stream)
+            self._gate.block(stream)
+            release = self._gate.release
+        else:
+            # A fresh external event keeps overlapping calls independent.
+            gate = self._torch.npu.ExternalEvent()
+            gate.wait(stream)
 
-        record_event(start, stream)
+            def release():
+                gate.record(self._release_stream)
+
         try:
+            record_event(start, stream)
             value = fn(*args, **kwargs)
-        except Exception:
-            self._gate.release()
-            raise
-        record_event(end, stream)
-        self._gate.release()
+            record_event(end, stream)
+        finally:
+            release()
         end.synchronize()
         elapsed_ms = float(start.elapsed_time(end))
-        return TimingRecord(elapsed_ms, METHOD, value)
+        return TimingRecord(elapsed_ms, self.method, value)

@@ -10,6 +10,7 @@ I/O happens on the sampler thread.
 
 from __future__ import annotations
 
+import atexit
 import gc
 import json
 import os
@@ -42,8 +43,11 @@ _TABLE_NAME = "python.gc"
 _MAX_PAUSES = 4096
 
 _started = False
+_worker = None
+_stop_event = threading.Event()
+_exit_registered = False
 _start_lock = threading.Lock()
-_pause_lock = threading.Lock()
+_pause_lock = threading.RLock()
 _pauses: deque[tuple[int, float]] = deque(maxlen=_MAX_PAUSES)
 _tls = threading.local()
 _table: Any = None
@@ -88,8 +92,7 @@ def _snapshot() -> tuple[tuple[int, int, int], list[dict[str, Any]]]:
 
 
 def _loop() -> None:
-    while True:
-        time.sleep(1.0)
+    while not _stop_event.wait(1.0):
         try:
             with _pause_lock:
                 pauses = list(_pauses)
@@ -128,7 +131,7 @@ def _loop() -> None:
 def start() -> bool:
     """Start the GC sampler if enabled. Returns True when it is running."""
 
-    global _started
+    global _started, _worker, _exit_registered
     if not _enabled():
         return False
     with _start_lock:
@@ -136,14 +139,18 @@ def start() -> bool:
             return True
         _get_table()
         gc.callbacks.append(_callback)
-        thread = threading.Thread(target=_loop, name="probing-gc-sampler", daemon=True)
-        thread.start()
+        _stop_event.clear()
+        _worker = threading.Thread(target=_loop, name="probing-gc-sampler", daemon=True)
+        _worker.start()
+        if not _exit_registered:
+            getattr(threading, "_register_atexit", atexit.register)(stop)
+            _exit_registered = True
         _started = True
         return True
 
 
 def stop() -> None:
-    """Remove the callback (the daemon thread exits with the process)."""
+    """Stop the sampler before interpreter and native table teardown."""
 
     global _started
     with _start_lock:
@@ -153,6 +160,9 @@ def stop() -> None:
             gc.callbacks.remove(_callback)
         except ValueError:
             pass
+        _stop_event.set()
+        if _worker is not None and _worker.is_alive():
+            _worker.join()
         _started = False
 
 

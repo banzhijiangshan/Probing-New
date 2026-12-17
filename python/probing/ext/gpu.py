@@ -11,6 +11,7 @@ training nodes.
 
 from __future__ import annotations
 
+import atexit
 import os
 import sys
 import threading
@@ -36,6 +37,27 @@ _CUDA_TABLE_NAME = "python.cuda_memory"
 _started = False
 _start_lock = threading.Lock()
 _table: Any = None
+
+_shutdown = threading.Event()
+_workers = []
+
+
+def _stop_workers():
+    _shutdown.set()
+    for worker in _workers:
+        if worker.is_alive():
+            worker.join()
+
+
+def _start_worker(target, name):
+    worker = threading.Thread(target=target, name=name, daemon=True)
+    worker.start()
+    _workers.append(worker)
+    if len(_workers) == 1:
+        # Stop before accelerator libraries release their device contexts.
+        register = getattr(threading, "_register_atexit", atexit.register)
+        register(_stop_workers)
+
 
 _cuda_started = False
 _cuda_start_lock = threading.Lock()
@@ -121,16 +143,50 @@ def _nvml_process_getter(pynvml):
     return None
 
 
+def _npu_process_loop():
+    """Sample visible Ascend chips, preserving the driver-reported PID and MiB."""
+    import re
+    import subprocess
+
+    def smi(*args):
+        result = subprocess.run(
+            ["npu-smi", "info", *args], capture_output=True, text=True, timeout=4
+        )
+        return result.stdout if result.returncode == 0 else ""
+
+    try:
+        devices = re.findall(
+            r"^\s*(\d+)\s+(\d+)\s+(\d+)\s+(Ascend[^\n]+)", smi("-m"), re.MULTILINE
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    row_pattern = re.compile(r"Process id:\s*(\d+).*?Process memory\(MB\):\s*(\d+)")
+    while devices and not _shutdown.is_set():
+        pids = _local_pids()
+        for card, chip, logical_id, name in devices:
+            try:
+                output = smi("-t", "proc-mem", "-i", card, "-c", chip)
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            for pid, mib in row_pattern.findall(output):
+                if int(pid) in pids and int(mib) > 0:
+                    _get_table().append([
+                        time.time_ns() // 1000, int(pid), int(logical_id),
+                        int(mib) * 1024**2, name.strip(),
+                    ])
+        _shutdown.wait(_interval_s())
+
+
 def _loop() -> None:
     try:
         import pynvml
     except Exception:
-        return
+        return _npu_process_loop()
 
     try:
         pynvml.nvmlInit()
     except Exception:
-        return
+        return _npu_process_loop()
 
     try:
         getter = _nvml_process_getter(pynvml)
@@ -138,7 +194,7 @@ def _loop() -> None:
             return
         device_count = pynvml.nvmlDeviceGetCount()
         interval = _interval_s()
-        while True:
+        while not _shutdown.is_set():
             pids = _local_pids()
             timestamp = time.time_ns() // 1000
             for device_id in range(device_count):
@@ -162,7 +218,7 @@ def _loop() -> None:
                         )
                 except Exception:
                     continue
-            time.sleep(interval)
+            _shutdown.wait(interval)
     finally:
         try:
             pynvml.nvmlShutdown()
@@ -180,10 +236,7 @@ def start() -> bool:
         if _started:
             return True
         _get_table()
-        thread = threading.Thread(
-            target=_loop, name="probing-gpu-process-memory", daemon=True
-        )
-        thread.start()
+        _start_worker(_loop, "probing-gpu-process-memory")
         _started = True
         return True
 
@@ -225,33 +278,38 @@ def _cuda_loop() -> None:
 
     deadline = time.time() + 300
     torch = None
-    while time.time() < deadline:
+    while time.time() < deadline and not _shutdown.is_set():
         torch = sys.modules.get("torch")
-        if torch is not None:
+        if torch is not None and not getattr(
+            getattr(torch, "__spec__", None), "_initializing", False
+        ):
             break
-        time.sleep(1)
-    if torch is None:
+        _shutdown.wait(1)
+    else:
         return
     try:
-        if not torch.cuda.is_available():
+        from probing.timing.backend import accelerator_module
+
+        accel = accelerator_module(torch)
+        if accel is None:
             return
     except Exception:
         return
 
     interval = _cuda_interval_s()
-    while True:
+    while not _shutdown.is_set():
         timestamp = time.time_ns() // 1000
         try:
-            device_count = torch.cuda.device_count()
+            device_count = accel.device_count()
         except Exception:
             return
         for device_id in range(device_count):
             try:
-                allocated = int(torch.cuda.memory_allocated(device_id))
-                reserved = int(torch.cuda.memory_reserved(device_id))
-                max_allocated = int(torch.cuda.max_memory_allocated(device_id))
-                max_reserved = int(torch.cuda.max_memory_reserved(device_id))
-                free, total = torch.cuda.mem_get_info(device_id)
+                allocated = int(accel.memory_allocated(device_id))
+                reserved = int(accel.memory_reserved(device_id))
+                max_allocated = int(accel.max_memory_allocated(device_id))
+                max_reserved = int(accel.max_memory_reserved(device_id))
+                free, total = accel.mem_get_info(device_id)
                 _get_cuda_table().append(
                     [
                         timestamp,
@@ -267,7 +325,7 @@ def _cuda_loop() -> None:
                 )
             except Exception:
                 continue
-        time.sleep(interval)
+        _shutdown.wait(interval)
 
 
 def start_cuda_memory() -> bool:
@@ -280,10 +338,7 @@ def start_cuda_memory() -> bool:
         if _cuda_started:
             return True
         _get_cuda_table()
-        thread = threading.Thread(
-            target=_cuda_loop, name="probing-cuda-memory", daemon=True
-        )
-        thread.start()
+        _start_worker(_cuda_loop, "probing-cuda-memory")
         _cuda_started = True
         return True
 

@@ -22,9 +22,8 @@ Usage:
     method = ctx.methods["gemm"]
 
 A ``@timing`` workload is timed only while a ``timing_context`` is active on the
-current thread; outside a context it runs untouched. Timing requires a CUDA
-device that supports driver stream memory operations; there is no fallback
-timer.
+current thread; outside a context it runs untouched. On Ascend, the gate uses an NPU ExternalEvent and a separate release stream
+(method ``npu_external_event``). Both backends require asynchronous workloads.
 
 Public Interfaces:
 - `timing`: decorate a workload so the active context records its elapsed time.

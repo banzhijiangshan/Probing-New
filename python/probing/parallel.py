@@ -117,14 +117,14 @@ def role_dims() -> Dict[str, int]:
         value = _read_int(keys)
         if value is not None and value >= 0:
             dims[name] = value
-    for key, raw in os.environ.items():
+    for key in os.environ:
         if not key.startswith(_ROLE_ENV_PREFIX):
             continue
         name = key[len(_ROLE_ENV_PREFIX) :].strip().lower()
         if not name or name in dims:
             continue
         try:
-            value = int(str(raw).strip())
+            value = int(os.environ.get(key, "").strip())
         except (TypeError, ValueError):
             continue
         if value >= 0:

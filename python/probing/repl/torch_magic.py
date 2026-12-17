@@ -137,6 +137,19 @@ Examples:
             return
 
         profiler = controller._profiler  # noqa: SLF001 — REPL summary
+        if controller._ascend:
+            from probing.profiling.torch_profiler.session_store import get_session_store
+
+            store = get_session_store()
+            capture_id = store.latest_capture_id()
+            rows = [row for row in store.hotspots() if row.capture_id == capture_id]
+            if rows and not controller.is_running:
+                print("Self (us)    Calls  Operator")
+                for row in sorted(rows, key=lambda row: row.self_us, reverse=True)[:10]:
+                    print(f"{row.self_us:9d} {row.calls:8d}  {row.bucket_name}")
+            else:
+                print("No completed profiler capture available.")
+            return
         if profiler is None:
             print("Profiler has no active session.")
             return
@@ -181,26 +194,31 @@ Examples:
             return
 
         try:
-            if not torch.cuda.is_available():
+            from probing.timing.backend import accelerator_module
+
+            accel = accelerator_module(torch)
+            if accel is None:
                 print("CUDA is not available. No GPU memory information to display.")
                 return
 
             print("\n=== GPU Memory Information ===\n")
 
             # Get device count
-            device_count = torch.cuda.device_count()
-            print(f"CUDA Devices: {device_count}\n")
+            device_count = accel.device_count()
+            label = "CUDA" if accel is torch.cuda else "NPU"
+            print(f"{label} Devices: {device_count}\n")
 
             for device_id in range(device_count):
-                torch.cuda.set_device(device_id)
-                device_name = torch.cuda.get_device_name(device_id)
+                if accel is torch.cuda:
+                    accel.set_device(device_id)
+                device_name = accel.get_device_name(device_id)
                 print(f"Device {device_id}: {device_name}")
 
                 # Memory allocated and reserved
-                allocated = torch.cuda.memory_allocated(device_id)
-                reserved = torch.cuda.memory_reserved(device_id)
-                max_allocated = torch.cuda.max_memory_allocated(device_id)
-                max_reserved = torch.cuda.max_memory_reserved(device_id)
+                allocated = accel.memory_allocated(device_id)
+                reserved = accel.memory_reserved(device_id)
+                max_allocated = accel.max_memory_allocated(device_id)
+                max_reserved = accel.max_memory_reserved(device_id)
 
                 def format_bytes(bytes_val: int) -> str:
                     """Format bytes to human readable format."""
@@ -218,7 +236,7 @@ Examples:
 
             # Memory summary
             try:
-                summary = torch.cuda.memory_summary(device=None, abbreviated=True)
+                summary = accel.memory_summary(device=device_count - 1, abbreviated=True)
                 print("=== Memory Summary ===")
                 print(summary)
             except Exception:
