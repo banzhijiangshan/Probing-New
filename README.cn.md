@@ -1,3 +1,5 @@
+> 本页保留上游使用说明。Ascend 分支的构建与验证请先看[项目首页](README.md)。
+
 # Probing — Agent Native 的分布式性能分析与诊断工具
 
 <div align="center">
@@ -5,7 +7,7 @@
 
   <p>
     <a href="README.cn.md">中文</a> |
-    <a href="README.md">English</a>
+    <a href="README.upstream.md">English</a>
   </p>
 </div>
 

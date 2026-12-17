@@ -1,284 +1,81 @@
-# Probing — Agent-Native Performance Analysis & Diagnosis for Distributed AI
+# Probing-New · 分布式训练诊断与 Ascend 适配
 
-<div align="center">
-  <img src="probing.svg" alt="Probing Logo" width="200"/>
+在训练进程中用 SQL 查各个 rank 的性能数据，定位慢卡、通信等待、内存增长与卡住的训练步骤。人可以从 CLI 或 Web 调查，[Probing-Agent](https://github.com/banzhijiangshan/Probing-Agent) 可以通过同一套 MCP 读接口自主取证。
 
-  <p>
-    <a href="README.cn.md">中文</a> |
-    <a href="README.md">English</a>
-  </p>
-</div>
+本仓库基于 [DeepLink-org/probing 的 v1.0alpha](https://github.com/DeepLink-org/probing/tree/1d8ea5fd12d2f25d9122555ff2aa99d3f76c04c8)，包版本沿用 `0.2.7`。保留原有 Git 历史与 [Apache-2.0 许可证](LICENSE)。下文区分上游已有能力和本分支的改动。
 
-[![PyPI version](https://badge.fury.io/py/probing.svg)](https://badge.fury.io/py/probing)
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
-[![Downloads](https://pepy.tech/badge/probing)](https://pepy.tech/project/probing)
-[![codecov](https://codecov.io/gh/DeepLink-org/probing/graph/badge.svg?token=IRH3F0OI56)](https://codecov.io/gh/DeepLink-org/probing)
+[双卡验证记录](validation/ascend/README.md) · [接口契约](probing/server/API.md) · [分布式查询](docs/src/design/distributed.zh.md) · [上游中文说明](README.cn.md) · [English upstream guide](README.upstream.md)
 
-> **Give your coding agent eyes and hands inside distributed training.**
->
-> Uncover the hidden truth of AI performance.
+## 能做什么
 
-Probing is an **Agent-Native performance analysis & diagnosis tool** for distributed AI. Instead of producing flamegraphs for humans to squint at, it turns a live training job into **queryable, actionable evidence**—relational telemetry that an agent (or you) can `SELECT`, join, and act on. It can also be used as a performance analysis tool for **agentic RL** training (rollout / train timelines in the Web UI under the RL panel).
+| 入口 | 功能 |
+| --- | --- |
+| 训练进程 | 自动启动或按 PID 注入探针。查询 Python 调用栈、进程与设备、显存、训练步和模块，按需启用详细分析，支持 REPL、热点与时间线 |
+| SQL | 用 DataFusion 检索进程内表，使用 `global.` 联邦视图或 `cluster_query` 扇出。按 `_rank`、`_host` 区分数据来源。支持自定义 Python `@table` |
+| 分布式通信 | 检查集合通信、进程组和 Flight Recorder。NVIDIA 路径保留 NCCL 分析，Ascend 路径使用 HCCL、CANN 和 torch_npu |
+| CLI 和 Web | 运行健康检查、慢 rank、长期掉队、阻塞、显存与通信技能。Web Investigate 可根据问题和页面上下文选择技能 |
+| MCP | 提供表说明、技能发现和执行、本地与集群查询，可被外部 Agent 调用。无需部署模型即可使用 SQL 和诊断技能 |
 
-It's built **from the system layer up**: zero-instrumentation probe injection, SQL-queryable telemetry, NCCL wait decomposition, and cross-node federation—so the data is structured for an agent to consume, not just for a human to read.
+## 这个分支改了什么
 
-And it isn't yet another AI assistant. Probing **plugs into the coding agents you already use**—Codex, Claude Code, Cursor—becoming the eyes and hands they need to see inside distributed training. Skills supply diagnostic playbooks; the in-process HTTP server also exposes MCP tools at **`/mcp`** (`query`, `list_skills`, `plan_skill`, `run_skill`).
+1. **NPU 计时与内存**。在设备上记录事件，接入 NPU 异步计时、分配器快照、模块采样和 REPL。复用原有字段，包括兼容表名 `python.cuda_memory`。调整采样线程退出顺序和重复快照。
+2. **短窗口 profiler**。解析 torch_npu 时间线，区分 CPU 自耗时、硬件内核、通信与分析轨道，向现有热点查询提供数据。
+3. **HCCL 采集**。修正 MSProf 记录解析、类型和任务名映射，补全 host ops、collectives 与 tasks，并随 Linux wheel 校验 shim。启用底层事件还需要 CANN profiling，见[接入步骤](validation/ascend/README.md)。
+4. **默认 torchrun 成员登记**。合并 TCPStore 校验帧并检查响应，处理握手断连。修复双卡 AllReduce 成功却只有 rank 0 登记的已复现问题。
+5. **MCP 工具派发**。修复初始化成功而工具调用返回 `-32601` 的路径，用真实工具调用覆盖回归测试。
 
-## How Probing works with your agent
+## 从源码构建
 
-Probing gives your coding agent a closed diagnostic loop over a running training job:
-
-1. **Observe** — query live telemetry with SQL (`python.torch_trace`, `nccl.proxy_ops`, `gpu.utilization`, …).
-2. **Diagnose** — run structured **skills** (`health_overview`, `slow_rank`, `nccl_culprit_victim`, …) that turn SQL evidence into deterministic findings.
-3. **Act** — intervene in the live process (`eval`, `config`, inject) without stopping the job.
-4. **Verify** — re-query to confirm the fix.
-
-The moat is the system layer underneath—live injection, relational telemetry, NCCL wait decomposition, cross-node federation—the parts a thin wrapper can't fake. The agent integration is how you reach it: `./skills/install.sh` makes Probing's skills discoverable inside `.cursor/`, `.claude/`, and `.agents/`.
-
-> **Safety:** the MCP surface is **read-only by default**—`query` / `cluster_query` accept only `SELECT`/`WITH`/`SHOW`/`DESCRIBE` with bounded result sizes. Intervention tools (`set_config`, `eval_python`) are exposed but **disabled unless you set `PROBING_MCP_ALLOW_WRITE=1`**, and every write is audit-logged. So an agent can diagnose freely, and can only mutate a live training job when you explicitly opt in.
-
-### What probing delivers...
-
-### 🔍 **For AI Researchers & Algorithm Engineers**
-- **Debug Training Instabilities** - Real-time insight into why training diverges or hangs
-- **Optimize Model Performance** - Identify bottlenecks in forward/backward passes
-- **Memory Leak Detection** - Track GPU/CPU memory usage across training steps
-- **Live Variable Inspection** - Check tensor values, gradients, and model states without stopping training
-
-### 🛠️ **For Framework & Library Developers**
-- **Runtime Framework Analysis** - Understand how your framework performs in real-world usage
-- **Zero-Intrusion Profiling** - Profile framework internals without code modifications
-- **Production Debugging** - Debug issues reported by users in their actual environments
-- **Performance Benchmarking** - Collect real performance data for optimization decisions
-
-### ⚙️ **For System Engineers & MLOps**
-- **Production Monitoring** - Monitor AI services without service restarts
-- **Resource Optimization** - Analyze resource usage patterns across the cluster
-- **Custom Metrics Collection** - Gather any application-specific performance data
-- **Distributed Debugging** - Correlate performance issues across multiple nodes
-
-### 🚀 **Core Technical Capabilities**
-- **Dynamic Probe Injection** - Attach to running processes without code changes
-- **SQL-Powered Analytics** - Use standard SQL to query performance data
-- **Live Code Execution** - Run Python code directly in target processes
-- **Real-time Stack Analysis** - Capture execution context with variable values
-
-### In contrast with traditional profilers, probing does not...
-
-- **Require Code Instrumentation** - No need to add logging statements, insert timers, or modify your training scripts
-- **Force "Break-Then-Fix" Workflow** - No waiting for issues to occur, then spending days trying to reproduce them
-- **Lock You Into Fixed Reports** - No more deciphering pre-formatted tables; use SQL to create custom analysis reports that match your specific needs
-- **Disrupt Your Workflow** - Attach to running processes without stopping your training jobs or services
-- **Force You to Learn New Tools** - Use familiar SQL syntax and Python code for all your analysis needs
-
-## Getting Started
-
-### Installation
+建议在与训练环境同架构的 Linux 容器中构建。准备 Git、Make、C/C++ 工具链、Rust stable、Python、pip 与对应版本的 PyTorch、torch_npu、CANN 和驱动。已有兼容运行时可以用 `--system-site-packages` 复用。直接从 PyPI 安装同版本号不能确保包含上述改动。
 
 ```bash
-pip install probing
+git clone https://github.com/banzhijiangshan/Probing-New.git
+cd Probing-New
+python3 -m venv --system-site-packages .venv
+source .venv/bin/activate
+rustup target add wasm32-unknown-unknown
+cargo install dioxus-cli --version 0.7.9 --locked
+make frontend
+make wheel
+make install-wheel
+PROBING=0 python -c "import probing, probing._core; print(probing.__file__)"
 ```
 
-### Quick Start (30 seconds)
+`make frontend` 生成嵌入式 Web 资源。`make wheel` 在 `dist/` 生成本机 wheel 并校验内容。换训练镜像时请选择相同架构的 wheel，不要混用旧构建。
+
+## 在两张 Ascend 卡上跑通
+
+以下命令应在已分配两个空闲逻辑设备的隔离容器中执行。先确认 `npu-smi info` 和 `torch.npu.device_count()`。测试程序会实际执行 HCCL AllReduce，查询成员、全局 Flight Recorder 和 MCP，并在完成后退出。
 
 ```bash
-# Enable instrumentation at startup
-PROBING=1 python train.py
-
-# Or inject into running process
-probing -t <pid> inject
-
-# Real-time stack trace analysis
-probing -t <pid> backtrace
+PROBING=2 PROBING_PORT=18216 PROBING_ADVERTISE_ADDR=127.0.0.1 \
+  PROBING_MCP_ALLOW_WRITE=0 TORCH_HCCL_TRACE_BUFFER_SIZE=1024 \
+  torchrun --nproc-per-node=2 validation/ascend/federation.py
 ```
 
-### Use it from your coding agent
+应看到两端 `[2.0, 2.0]`，`FEDERATION [0, 1]`，`MCP list_cluster_nodes [0, 1]`，且查询 `nodes_queried=2`、`partial=false`，无失败成员或丢批。调度器预期成员数必须独立核对。仅凭查询成功无法排除某个 rank 从未登记。
+
+要查看页面或接入 Agent，用自己的长时间运行入口替换 `train.py`。同机双卡示例只使用回环地址做节点通告，跨机需要设置各 peer 可达的地址。请在可信网络内使用，避免对公网开放诊断端口。
 
 ```bash
-# Make Probing's diagnostic skills discoverable to Cursor / Claude Code / Codex
-./skills/install.sh
+PROBING=2 PROBING_PORT=18216 PROBING_ADVERTISE_ADDR=127.0.0.1 \
+  PROBING_MCP_ALLOW_WRITE=0 TORCH_HCCL_TRACE_BUFFER_SIZE=1024 \
+  torchrun --nproc-per-node=2 train.py
 ```
 
-Or connect your agent over **MCP**—point it at the probing server's `/mcp` endpoint:
+- 训练期间在同机访问 `http://127.0.0.1:18216/`。远程作业可用 SSH 转发到自己的回环端口。
+- `probing skill list` 列出[内置技能](python/probing/bundled_skills/catalog.yaml)。用 `probing -t <PID> skill run health_overview` 检查单进程，或 `probing -t <PID> skill run slow_rank --global` 做全局检查。按技能说明打开所需采集项。
+- MCP 地址为 `http://127.0.0.1:18216/mcp`。只读工具有 `list_cluster_nodes`、`describe_tables`、`list_skills`、`plan_skill`、`run_skill`、`query` 和 `cluster_query`。`set_config` 与 `eval_python` 需要显式写授权。本项目的 Agent 接入示例不需要它们。
+- 切换到 [Probing-Agent](https://github.com/banzhijiangshan/Probing-Agent) 根目录，运行 `python3 -m agent --url http://127.0.0.1:18216/mcp --expected 2 --format md`。要做训练阶段诊断或 V12 按需取栈，按其 README 注册对应的训练表。
 
-```json
-{
-  "mcpServers": {
-    "probing": { "url": "http://127.0.0.1:8080/mcp" }
-  }
-}
-```
-
-Then ask your agent in plain language—"this run looks stuck, find the slow rank"—and it drives Probing's skills and SQL for you (directly, or via the `run_skill` / `query` MCP tools):
+## 验证与限制
 
 ```bash
-probing -t <pid> skill run health_overview
-probing -t <pid> skill run nccl_culprit_victim --global
+cargo test --locked -p probing-store -p probing-hccl-profapi --lib
+PROBING=0 python -m pytest tests/unit/probing/profiling/test_ascend_profile.py -q
+PROBING=1 python -m pytest tests/regression/core/test_torchrun_cluster.py tests/regression/spec/ -q
 ```
 
-## Core Features
+Python 回归需要已安装的本分支 wheel 和[测试依赖](tests/README.md)。[双卡记录](validation/ascend/README.md) 列出了历史镜像、版本、测试范围和性能对照。通信循环的开销、模块采样的额外步时、SQL 延迟是不同指标。单机短测无法保证任意集群与模型的吞吐。
 
-- **Dynamic Probe Injection** - Runtime instrumentation without target application modification
-- **Distributed Performance Aggregation** - Cross-node data collection with unified correlation analysis
-- **SQL Analytics Interface** - Apache DataFusion-powered query engine with standard SQL syntax
-- **Interactive Python REPL** - Live debugging and variable inspection in running processes
-- **Low-Overhead by Design** - Lock-free mmap hot path and background sampling to minimize impact on the training job
-- **Time-Series Storage** - Columnar data storage with configurable compression and retention
-- **Real-Time Introspection** - Live performance metrics and runtime stack trace analysis
-- **Advanced CLI** - Comprehensive command-line interface with process monitoring and management
-
-## Basic Usage
-
-```bash
-# Inject performance monitoring (Linux only)
-probing -t <pid> inject
-
-# Real-time stack trace analysis
-probing -t <pid> backtrace
-
-# Query performance data with SQL
-probing -t <pid> query "SELECT * FROM python.torch_trace LIMIT 10"
-
-# Evaluate Python code in target process
-probing -t <pid> eval "import torch; print(torch.cuda.is_available())"
-
-# Interactive Python REPL (connect to running process)
-probing -t <pid> repl
-
-# RDMA Flow Analysis
-probing -t <pid> rdma
-
-# List all processes with injected probes
-probing list
-```
-
-## Advanced Features
-
-### SQL Analytics Interface
-```bash
-# GPU memory trend across training steps
-probing -t <pid> query "
-  SELECT local_step, AVG(allocated) as avg_mb
-  FROM python.torch_trace
-  GROUP BY local_step ORDER BY local_step
-"
-
-# Find the slowest collectives
-probing -t <pid> query "
-  SELECT op, AVG(duration_ms) as avg_ms, COUNT(*) as calls
-  FROM python.comm_collective
-  GROUP BY op
-  ORDER BY avg_ms DESC
-  LIMIT 5
-"
-```
-
-### Interactive Python REPL
-
-Probing provides an interactive Python REPL that connects to running processes, allowing you to inspect variables, execute code, and debug in real-time:
-
-```bash
-# Connect to a process via REPL
-probing -t <pid> repl
-
-# For remote processes
-probing -t <host|ip:port> repl
-```
-
-Example REPL session:
-```python
->>> import torch
->>> # Inspect torch models in the target process
->>> models = [m for m in gc.get_objects() if isinstance(m, torch.nn.Module)]
-```
-
-The REPL provides:
-- **Live Variable Inspection**: Access all variables in the target process context
-- **Code Execution**: Run arbitrary Python code within the target process
-- **Real-time Debugging**: Set breakpoints and inspect state without stopping the process
-
-### Distributed Training Analysis
-```bash
-# See all registered cluster nodes
-probing -t <master> cluster nodes
-
-# Cross-rank communication analysis via federation
-probing -t <master> query "
-  SELECT _role, _rank, op, AVG(duration_ms) as avg_ms
-  FROM global.python.comm_collective
-  GROUP BY _role, _rank, op
-  ORDER BY avg_ms DESC
-  LIMIT 10
-"
-
-# GPU utilization across devices
-probing -t <pid> query "
-  SELECT ts, mem_used_pct, gpu_util_pct
-  FROM gpu.utilization ORDER BY ts DESC LIMIT 20
-"
-```
-
-### Memory Analysis
-```bash
-# Quick memory usage overview
-probing -t <pid> memory
-
-# Memory growth trend across steps
-probing -t <pid> query "
-  SELECT local_step, AVG(allocated_delta) as delta_mb
-  FROM python.torch_trace
-  GROUP BY local_step
-  ORDER BY local_step
-"
-
-# Check current CPU/GPU memory via eval
-probing -t <pid> eval "
-import torch, gc; gc.collect()
-alloc = torch.cuda.memory_allocated()/1024**2
-reserved = torch.cuda.memory_reserved()/1024**2
-print(f'GPU alloc: {alloc:.0f}MB, reserved: {reserved:.0f}MB')
-"
-```
-
-### Configuration Options
-```bash
-# Environment variable configuration
-export PROBING_TORCH_PROFILING=0.05   # TorchProbe step sampling (see docs)
-export PROBING_RETENTION_DAYS=7       # Data retention period (when configured)
-
-# View current configuration
-probing -t <pid> config
-
-# Dynamic configuration updates
-probing -t <pid> config probing.torch.profiling=0.05
-probing -t <pid> config probing.max_memory=1GB
-probing -t <pid> config "probing.rdma.hca.name='mlx5_cx6_0'"
-probing -t <pid> config "probing.rdma.sample.rate='5'"
-```
-
-## Development
-
-**Users:** `pip install probing` — see [Installation](docs/src/installation.md).
-
-**Contributors** — new here? Read **[Contributing → Welcome](docs/src/contributing.md#getting-started)** (中文: [贡献指南](docs/src/contributing.zh.md#getting-started)), then:
-
-```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install maturin
-make develop
-make check-dev
-make test
-```
-
-| Doc | Content |
-|-----|---------|
-| [Contributing — Welcome](docs/src/contributing.md#getting-started) | Pick a track (skills / Python / docs / Rust / web), first PR |
-| [Installation](docs/src/installation.md) | PyPI, wheel, `PROBING=1`, platform support |
-| [Contributing — Dev setup](docs/src/contributing.md#development-setup) | `make develop`, `.pth` hook, Makefile targets |
-| [examples/README.md](examples/README.md) | Optional torch/torchvision for demos |
-
-Release wheel only: `make frontend && make wheel && make install-wheel`.
-
-## License
-
-[Apache License 2.0](LICENSE)
+HCCL 没有经逐字段验证的 `nccl.proxy_ops` 或 `nccl.net_qp` 同义数据。依赖 NCCL ProxyStep、QP 或等待细分的技能仍有平台限制。跨机网络、生产模型、长期稳定性需单独验证。
