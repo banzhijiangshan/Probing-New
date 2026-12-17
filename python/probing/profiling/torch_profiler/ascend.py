@@ -49,7 +49,9 @@ def trace_events(trace):
                 stack.pop()
             if stack:
                 parent = stack[-1][1]
-                parent.self_cpu_time_total = max(0, parent.self_cpu_time_total - duration)
+                parent.self_cpu_time_total = max(
+                    0, parent.self_cpu_time_total - duration
+                )
             event = AscendEvent(row["name"], "cpu_op", duration, duration)
             stack.append((end, event))
             events.append(event)

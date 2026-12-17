@@ -236,7 +236,9 @@ Examples:
 
             # Memory summary
             try:
-                summary = accel.memory_summary(device=device_count - 1, abbreviated=True)
+                summary = accel.memory_summary(
+                    device=device_count - 1, abbreviated=True
+                )
                 print("=== Memory Summary ===")
                 print(summary)
             except Exception:

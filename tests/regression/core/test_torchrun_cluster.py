@@ -52,9 +52,13 @@ def test_default_torchrun_registers_both_ranks():
     worker = Path(__file__).with_name("torchrun_membership_worker.py")
     result = subprocess.run(
         [
-            sys.executable, "-m", "torch.distributed.run",
-            "--master-addr=127.0.0.1", f"--master-port={port}",
-            "--nproc-per-node=2", str(worker),
+            sys.executable,
+            "-m",
+            "torch.distributed.run",
+            "--master-addr=127.0.0.1",
+            f"--master-port={port}",
+            "--nproc-per-node=2",
+            str(worker),
         ],
         env=env,
         capture_output=True,

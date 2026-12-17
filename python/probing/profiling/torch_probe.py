@@ -1557,7 +1557,6 @@ class TorchProbe(BaseTracer, Timer, Sampler, PythonTracer, VariableTracer):
         )
         self.pending.append(DelayedRecord(record, None))
 
-
     @staticmethod
     def _deferred_events_ready(dr) -> bool:
         """True when a deferred record's GPU end-event has completed (or it has none).

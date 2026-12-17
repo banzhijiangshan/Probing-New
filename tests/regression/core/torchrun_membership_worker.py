@@ -14,7 +14,9 @@ try:
             if ranks == [0, 1]:
                 break
             if time.monotonic() >= deadline:
-                raise AssertionError(f"Expected both torchrun ranks, registered {ranks}")
+                raise AssertionError(
+                    f"Expected both torchrun ranks, registered {ranks}"
+                )
             time.sleep(0.25)
     dist.barrier()
 finally:

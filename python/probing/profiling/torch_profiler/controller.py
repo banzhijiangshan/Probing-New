@@ -121,7 +121,9 @@ class ProfilerController:
                         try:
                             controller._profiler.__enter__()
                         except RuntimeError as exc:
-                            controller._finalize_capture(status="failed", error=str(exc))
+                            controller._finalize_capture(
+                                status="failed", error=str(exc)
+                            )
                             return
                         controller._entered = True
                         logger.info(
@@ -252,7 +254,9 @@ class ProfilerController:
                     events = []
                     try:
                         if not self._entered:
-                            raise ValueError(error or "capture stopped before first optimizer step")
+                            raise ValueError(
+                                error or "capture stopped before first optimizer step"
+                            )
                         with tempfile.TemporaryDirectory() as directory:
                             path = os.path.join(directory, "trace.json")
                             profiler.export_chrome_trace(path)
@@ -262,7 +266,9 @@ class ProfilerController:
                             trace = {"traceEvents": trace}
                         events = trace_events(trace["traceEvents"])
                         if not events:
-                            raise ValueError("Ascend trace contains no operator or device events")
+                            raise ValueError(
+                                "Ascend trace contains no operator or device events"
+                            )
                         self._cached_timeline = json.dumps(trace)
                         self._timeline_exported = True
                     except Exception as exc:

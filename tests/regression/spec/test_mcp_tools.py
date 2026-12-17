@@ -64,7 +64,10 @@ def test_mcp_lists_and_dispatches_read_tools():
                 rpc("initialize", init, 1)
                 break
             except urllib.error.URLError as exc:
-                if not isinstance(exc.reason, ConnectionRefusedError) or time.monotonic() >= deadline:
+                if (
+                    not isinstance(exc.reason, ConnectionRefusedError)
+                    or time.monotonic() >= deadline
+                ):
                     raise
                 time.sleep(0.1)
         rpc("notifications/initialized", {})

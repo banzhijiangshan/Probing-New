@@ -170,10 +170,15 @@ def _npu_process_loop():
                 continue
             for pid, mib in row_pattern.findall(output):
                 if int(pid) in pids and int(mib) > 0:
-                    _get_table().append([
-                        time.time_ns() // 1000, int(pid), int(logical_id),
-                        int(mib) * 1024**2, name.strip(),
-                    ])
+                    _get_table().append(
+                        [
+                            time.time_ns() // 1000,
+                            int(pid),
+                            int(logical_id),
+                            int(mib) * 1024**2,
+                            name.strip(),
+                        ]
+                    )
         _shutdown.wait(_interval_s())
 
 
