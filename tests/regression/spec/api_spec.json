@@ -142,7 +142,11 @@
     },
     {
       "method": "POST",
-      "path": "/mcp"
+      "path": "/mcp",
+      "read_tools": [
+        "query", "describe_tables", "list_skills", "plan_skill",
+        "run_skill", "list_cluster_nodes", "cluster_query"
+      ]
     }
   ],
   "pythonext_handlers": [

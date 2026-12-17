@@ -147,6 +147,11 @@ common `/query` envelope serializes non-default quality as typed
 
 When built with the `rmcp` feature (default in the PyPI wheel), the server exposes MCP at **`/mcp`** using [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports#streamable-http).
 
+After `initialize` and `notifications/initialized`, use `tools/list` to discover the
+available tools and `tools/call` to invoke them. Compare the ranks from
+`list_cluster_nodes` to the expected job membership before interpreting
+`cluster_query` results. A complete response covers the registered members.
+
 #### Read tools (always enabled)
 
 | Tool | Purpose |

@@ -54,7 +54,6 @@ pub fn router() -> Router {
 
 #[derive(Debug, Clone)]
 pub struct ProbingMcp {
-    #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
 }
 
@@ -346,6 +345,7 @@ impl ProbingMcp {
     }
 }
 
+#[rmcp::tool_handler(router = self.tool_router)]
 impl ServerHandler for ProbingMcp {
     fn get_info(&self) -> ServerInfo {
         let write_note = if allow_mcp_write() {
