@@ -168,8 +168,8 @@ pub fn read_context_id_info(data: *const u8, data_len: u32) -> Option<MsprofCont
     }
     let ids = bytes.get(12..12 + count as usize * 4)?;
     let mut bounds = [u32::MAX, 0];
-    for id in ids.chunks_exact(4) {
-        let value = u32::from_ne_bytes(id.try_into().ok()?);
+    for &id in ids.as_chunks::<4>().0 {
+        let value = u32::from_ne_bytes(id);
         bounds = [bounds[0].min(value), bounds[1].max(value)];
     }
     Some(MsprofContextIdInfo {
@@ -278,6 +278,19 @@ mod tests {
             assert!(MSPROF_HCCL_OP_INFO_MIN == 26);
             assert!(std::mem::offset_of!(MsprofHcclInfo, data_size) == 88);
         }
+    }
+
+    #[test]
+    fn packed_context_ids_require_complete_records_and_report_bounds() {
+        let mut bytes = [0u8; 24];
+        let read = |data: &[u8]| read_context_id_info(data.as_ptr(), data.len() as u32);
+        assert_eq!(read(&bytes[..12]).unwrap().ctx_ids, [0, 0]);
+        bytes[8..12].copy_from_slice(&3u32.to_ne_bytes());
+        bytes[12..16].copy_from_slice(&45u32.to_ne_bytes());
+        bytes[16..20].copy_from_slice(&2u32.to_ne_bytes());
+        bytes[20..24].copy_from_slice(&10u32.to_ne_bytes());
+        assert!(read(&bytes[..23]).is_none());
+        assert_eq!(read(&bytes).unwrap().ctx_ids, [2, 45]);
     }
 
     #[test]
