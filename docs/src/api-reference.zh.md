@@ -260,3 +260,24 @@ probing -t $ENDPOINT config probing.torch.profiling=0.1
 `describe_tables` 和 `probing://schema/{schema}/{table}` 按本地表结构补充实际列类型。
 只有文档的列可能缺少类型，运行时注册的自定义列可能缺少说明。使用
 `cluster_query` 前仍需检查成员、返回完整性和数据新鲜度。
+
+## 训练线程临时调采样
+
+用 `PROBING_TORCH_PROFILING=0.05:0.4` 开始采样。步率 5% 表示按约 20 步一个周期选步，命中时按层率 40% 选模块。影子步单独保留。`PROBING_PPROF_SAMPLE_FREQ` 只控制 CPU 栈采样频率。
+
+```python
+from contextlib import nullcontext
+from probing.ext.torch import optimizer_probe
+
+probe = optimizer_probe(optimizer)
+window = nullcontext(False)
+if probe is not None:
+    state = probe.sampling_state()
+    window = probe.sampling_window(state, rate=0.10, layer_rate=state["layer_rate"])
+with window as granted:
+    train_one_step()  # includes optimizer.step() even when the request is declined
+```
+
+`optimizer_probe` 只查当前优化器已经注册的探针。训练线程在步边界读取 `sampling_state()`，再进入 `sampling_window`。状态过期、发现尚未完成、嵌套调用、禁用或原生自适应控制器接管时返回 `False`。切换不改变持久配置，退出和异常都恢复，期间的人工改动优先。`cycle` 是优化器步周期，`revision` 标记外部配置变化。原生自适应调节步率时保留层率，超过阈值时不会把低于下限的步率抬高。
+
+接口只影响本进程的一个优化器。调用方负责跨 rank 协调、授权、截止时间和恢复核验。`set_config` 同样只改接收请求的进程。参考 [Probing-Agent 的双 rank 示例](https://github.com/banzhijiangshan/Probing-Agent/blob/main/examples/ascend/adaptive.py) 和[开销口径](design/overhead.zh.md)。

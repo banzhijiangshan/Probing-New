@@ -23,6 +23,8 @@
 3. **HCCL 采集**。修正 MSProf 记录解析、类型和任务名映射，补全 host ops、collectives 与 tasks，并随 Linux wheel 校验 shim。启用底层事件还需要 CANN profiling，见[接入步骤](validation/ascend/README.md)。
 4. **默认 torchrun 成员登记**。合并 TCPStore 校验帧并检查响应，处理握手断连。修复双卡 AllReduce 成功却只有 rank 0 登记的已复现问题。
 5. **MCP 工具派发**。修复初始化成功而工具调用返回 `-32601` 的路径，用真实工具调用覆盖回归测试。
+6. **训练端按需采样**。通过[优化器采样窗口](docs/src/api-reference.zh.md#训练线程临时调采样)短时调整步率和层率，保留原生自适应与人工改动的优先权。修复调低步率时层率回到 100% 的问题。
+7. **MCP 表结构**。修复 `describe_tables` 与 schema 资源的列类型查询，区分已登记的列和只有文档说明的列。
 
 ## 从源码构建
 

@@ -15,8 +15,10 @@ import hashlib
 import logging
 import os
 import statistics
+import threading
 import time
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -120,12 +122,12 @@ class _AdaptiveRateController:
         current = tracer.rate
         new_rate = current
         if pct > self._high_pct:
-            new_rate = max(self._rate_floor, current * 0.5)
+            new_rate = min(current, max(self._rate_floor, current * 0.5))
         elif pct < self._target_pct and current < self._initial_rate:
             new_rate = min(self._initial_rate, current * 1.25)
         if abs(new_rate - current) < 1e-9:
             return
-        tracer.set_sampling_mode(str(new_rate))
+        tracer.set_sampling_mode(f"{new_rate}:{tracer.layer_rate}")
         logger.debug(
             "adaptive sample rate %.4f -> %.4f (dispatch overhead %.1f%%)",
             current,
@@ -587,23 +589,25 @@ def _live_torch_probes() -> list["TorchProbe"]:
 def _sync_live_tracers(config: TorchProbeConfig) -> None:
     """Push config changes onto tracers created before ``configure()``."""
     for obj in _live_torch_probes():
-        obj.config.backward = config.backward
-        obj.config.trace_spans = config.trace_spans
-        obj.config.adaptive_rate = config.adaptive_rate
-        obj.config.overhead_target_pct = config.overhead_target_pct
-        obj.config.overhead_high_pct = config.overhead_high_pct
-        obj.config.rate_floor = config.rate_floor
-        obj._adaptive_controller.enabled = (
-            config.adaptive_rate and config.shadow_enabled
-        )
-        obj._adaptive_controller._initial_rate = config.rate
-        obj._adaptive_controller._rate_floor = config.rate_floor
-        obj._adaptive_controller._target_pct = config.overhead_target_pct
-        obj._adaptive_controller._high_pct = config.overhead_high_pct
-        # Re-plan so a hot rate/layer_rate change takes effect next step.
-        obj.rate = config.rate
-        obj.layer_rate = config.layer_rate
-        obj._planned_cycle = None
+        with obj._sampling_lock:
+            obj._sampling_revision += 1
+            obj.config.backward = config.backward
+            obj.config.trace_spans = config.trace_spans
+            obj.config.adaptive_rate = config.adaptive_rate
+            obj.config.overhead_target_pct = config.overhead_target_pct
+            obj.config.overhead_high_pct = config.overhead_high_pct
+            obj.config.rate_floor = config.rate_floor
+            obj._adaptive_controller.enabled = (
+                config.adaptive_rate and config.shadow_enabled
+            )
+            obj._adaptive_controller._initial_rate = config.rate
+            obj._adaptive_controller._rate_floor = config.rate_floor
+            obj._adaptive_controller._target_pct = config.overhead_target_pct
+            obj._adaptive_controller._high_pct = config.overhead_high_pct
+            # Re-plan so a hot rate/layer_rate change takes effect next step.
+            obj.rate = config.rate
+            obj.layer_rate = config.layer_rate
+            obj._planned_cycle = None
 
 
 class DelayedRecord:
@@ -821,6 +825,10 @@ class Sampler:
         # ``_auto_plan`` is only enabled once discovery finishes so unit tests can
         # pin ``sampled_step`` by hand; live runs recompute the plan from
         # ``_step_cycle`` at the start of every step.
+        # Only configuration writers take this lock. Module hooks remain lock-free.
+        self._sampling_lock = threading.RLock()
+        self._sampling_revision = 0
+        self._sampling_owner = False
         self._auto_plan = False
         self._planned_cycle = None
         # Modules whose *forward* was recorded this step; backward hooks attach
@@ -941,6 +949,11 @@ class Sampler:
         >>> tracer.mode, tracer.rate
         ('random', 0.05)
         """
+        with self._sampling_lock:
+            self._sampling_revision += 1
+            self._set_sampling_mode(expr)
+
+    def _set_sampling_mode(self, expr):
         # Force a re-plan so a hot rate switch takes effect next step.
         self._planned_cycle = None
         self.mode = "random"
@@ -1115,6 +1128,52 @@ class TorchProbe(BaseTracer, Timer, Sampler, PythonTracer, VariableTracer):
             layer_rate=config.layer_rate,
             exprs=config.exprs,
         )
+
+    def sampling_state(self) -> dict:
+        """Snapshot for a training-thread sampling window at a step boundary."""
+        with self._sampling_lock:
+            return dict(
+                rate=self.rate,
+                layer_rate=self.layer_rate,
+                cycle=self._step_cycle,
+                shadow_normal=self.config.shadow_normal,
+                shadow_baseline=self.config.shadow_baseline,
+                adaptive=self._adaptive_controller.enabled,
+                revision=self._sampling_revision,
+                ready=self.enabled and self.finalized and not self._sampling_owner,
+            )
+
+    @contextmanager
+    def sampling_window(self, expected: dict, *, rate: float, layer_rate=None):
+        """Temporarily vary sampling on this optimizer between complete steps.
+
+        Yield False on stale state, active native feedback, discovery or nesting.
+        The caller owns the step/time limit. A concurrent operator update wins,
+        even when it sets the same values. Persistent configuration is untouched.
+        """
+        if layer_rate is None:
+            layer_rate = expected["layer_rate"]
+        if any(
+            type(v) not in (int, float) or not 0 < v <= 1 for v in (rate, layer_rate)
+        ):
+            raise ValueError("sampling rates must be in (0, 1]")
+        with self._sampling_lock:
+            before = self.sampling_state()
+            granted = before == expected and before["ready"] and not before["adaptive"]
+            if granted:
+                self._sampling_owner = True
+                self._set_sampling_mode(f"{rate}:{layer_rate}")
+                revision = self._sampling_revision
+        try:
+            yield granted
+        finally:
+            if granted:
+                with self._sampling_lock:
+                    self._sampling_owner = False
+                    if self._sampling_revision == revision:
+                        self._set_sampling_mode(
+                            f"{before['rate']}:{before['layer_rate']}"
+                        )
 
     def _stamp_step_role(self, record, snapshot=None) -> None:
         """Fill step coordinate and parallel role on a torch_trace record.

@@ -266,3 +266,24 @@ Do not use these in new code — listed for migration clarity:
 types with semantic descriptions. A documented column can lack a live type. A live
 column can lack documentation. Discovery is local. Check membership, completeness
 and freshness separately for distributed results.
+
+## Temporary sampling on the training thread
+
+`PROBING_TORCH_PROFILING=0.05:0.4` selects about one optimizer step in 20 and 40% of modules on selected steps. Shadow steps stay separate. CPU stack sampling uses `PROBING_PPROF_SAMPLE_FREQ`.
+
+```python
+from contextlib import nullcontext
+from probing.ext.torch import optimizer_probe
+
+probe = optimizer_probe(optimizer)
+window = nullcontext(False)
+if probe is not None:
+    state = probe.sampling_state()
+    window = probe.sampling_window(state, rate=0.10, layer_rate=state["layer_rate"])
+with window as granted:
+    train_one_step()  # includes optimizer.step() even when the request is declined
+```
+
+Read `sampling_state()` at a step boundary. `optimizer_probe` only looks up an attached probe. A stale snapshot, discovery, nesting, disabled tracing or native adaptive control declines the window. `cycle` tracks optimizer steps and `revision` tracks external configuration writes. The context restores prior rates on normal or exceptional exit, preserving concurrent operator changes. Native adaptive adjustments retain layer density and never raise a below-floor rate under pressure.
+
+This API controls one local optimizer. The caller coordinates participating ranks, enforces authorization and deadlines and verifies restoration. See the [paired example](https://github.com/banzhijiangshan/Probing-Agent/blob/main/examples/ascend/adaptive.py).

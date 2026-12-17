@@ -7,6 +7,15 @@ import probing
 hooks = {}
 
 
+def optimizer_probe(optimizer):
+    """Return the attached TorchProbe, or None before installation/when disabled.
+
+    Call on the training thread, between complete optimizer steps. This lookup
+    never installs hooks, scans the Python heap or changes global settings.
+    """
+    return hooks.get(optimizer)
+
+
 def _torch_profiling_spec() -> Optional[str]:
     """Resolve torch profiling spec from config, falling back to the env var.
 
