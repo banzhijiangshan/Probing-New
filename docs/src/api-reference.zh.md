@@ -254,3 +254,9 @@ probing -t $ENDPOINT config probing.torch.profiling=0.1
 | `probing.get_config()`（Python） | CLI `probing config` |
 | `cluster list` | `cluster nodes` |
 | `nccl_trace` / `training_metrics` 表 | `python.comm_collective`、`nccl.proxy_ops`、`python.torch_trace` |
+
+## MCP 列元数据
+
+`describe_tables` 和 `probing://schema/{schema}/{table}` 按本地表结构补充实际列类型。
+只有文档的列可能缺少类型，运行时注册的自定义列可能缺少说明。使用
+`cluster_query` 前仍需检查成员、返回完整性和数据新鲜度。

@@ -76,6 +76,21 @@ def test_mcp_lists_and_dispatches_read_tools():
         reply = rpc("tools/call", {"name": "list_cluster_nodes", "arguments": {}}, 3)
         assert not reply.get("isError"), reply
         assert "nodes" in json.loads(reply["content"][0]["text"])
+        args = {"schema": "probing", "table": "table_docs"}
+        reply = rpc("tools/call", {"name": "describe_tables", "arguments": args}, 4)
+        assert not reply.get("isError"), reply
+        cols = json.loads(reply["content"][0]["text"])["columns"]
+        assert cols["columns"] == endpoint["column_metadata"]
+        rows = cols["rows"]
+        assert rows and all(row["table_schema"] == "probing" for row in rows)
+        assert all(row["table_name"] == "table_docs" for row in rows)
+        assert any(
+            row["column_name"] == "synonyms" and row["data_type"] for row in rows
+        )
+        resource = rpc(
+            "resources/read", {"uri": "probing://schema/probing/table_docs"}, 5
+        )
+        assert json.loads(resource["contents"][0]["text"])["columns"]["rows"] == rows
     finally:
         child.terminate()
         child.wait(timeout=10)

@@ -164,6 +164,13 @@ available tools and `tools/call` to invoke them. Compare the ranks from
 | `list_cluster_nodes` | `GET /apis/nodes` — registered cluster members |
 | `cluster_query` | Read-only SQL with optional cluster fan-out (`cluster` default `true`; AST-validated, same rules as `query`) |
 
+Both `describe_tables` and the per-table schema resource resolve column types from
+`information_schema.columns` (local `probe` catalog) and descriptions from
+`probe.probing.column_docs`. Each column includes `table_schema`, `table_name`,
+`column_name`, `data_type` and `description`. An inactive documented column may
+lack a type and a live user column may lack documentation. The semantic catalog
+does not guarantee availability on every worker. Check the fan-out metadata.
+
 #### Write tools (disabled unless `PROBING_MCP_ALLOW_WRITE=1`)
 
 | Tool | Purpose |

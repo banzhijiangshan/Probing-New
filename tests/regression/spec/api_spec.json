@@ -143,6 +143,7 @@
     {
       "method": "POST",
       "path": "/mcp",
+      "column_metadata": ["table_schema", "table_name", "column_name", "data_type", "description"],
       "read_tools": [
         "query", "describe_tables", "list_skills", "plan_skill",
         "run_skill", "list_cluster_nodes", "cluster_query"

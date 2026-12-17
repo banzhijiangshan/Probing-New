@@ -259,3 +259,10 @@ Do not use these in new code — listed for migration clarity:
 | `probing.get_config()` (Python) | CLI `probing config` |
 | `cluster list` | `cluster nodes` |
 | `nccl_trace` / `training_metrics` tables | `python.comm_collective`, `nccl.proxy_ops`, `python.torch_trace` |
+
+## MCP column metadata
+
+`describe_tables` and `probing://schema/{schema}/{table}` combine registered column
+types with semantic descriptions. A documented column can lack a live type. A live
+column can lack documentation. Discovery is local. Check membership, completeness
+and freshness separately for distributed results.

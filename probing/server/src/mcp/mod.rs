@@ -164,10 +164,7 @@ impl ProbingMcp {
             "SELECT table_schema, table_name, description, synonyms \
              FROM probe.probing.table_docs",
         );
-        let mut col_sql = String::from(
-            "SELECT table_schema, table_name, column_name, data_type, description \
-             FROM probe.probing.column_docs",
-        );
+        let mut col_sql = column_metadata_sql().to_owned();
         let mut clauses = Vec::new();
         if let Some(schema) = schema.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             clauses.push(format!("table_schema = '{}'", escape_sql_string(schema)));
@@ -474,6 +471,22 @@ fn catalog_resource() -> Resource {
     )
 }
 
+// The semantic catalog stores descriptions, not physical data types. Include
+// live columns without docs and preserve docs for currently inactive sources.
+fn column_metadata_sql() -> &'static str {
+    "SELECT table_schema, table_name, column_name, data_type, description FROM (
+       SELECT coalesce(c.table_schema, d.table_schema) AS table_schema,
+              coalesce(c.table_name, d.table_name) AS table_name,
+              coalesce(c.column_name, d.column_name) AS column_name,
+              c.data_type AS data_type, d.description AS description
+       FROM (SELECT table_schema, table_name, column_name, data_type
+             FROM information_schema.columns WHERE table_catalog = 'probe') c
+       FULL OUTER JOIN probe.probing.column_docs d
+       ON c.table_schema = d.table_schema AND c.table_name = d.table_name
+          AND c.column_name = d.column_name
+     ) AS documented_columns"
+}
+
 async fn catalog_resource_body() -> Result<String, rmcp::ErrorData> {
     let json = engine_query_json(
         "SELECT table_schema, table_name, description, synonyms \
@@ -494,10 +507,8 @@ async fn table_resource_body(schema: &str, table: &str) -> Result<String, rmcp::
         escape_sql_string(table)
     );
     let col_sql = format!(
-        "SELECT column_name, data_type, description \
-         FROM probe.probing.column_docs \
-         WHERE table_schema = '{}' AND table_name = '{}' \
-         ORDER BY column_name",
+        "{} WHERE table_schema = '{}' AND table_name = '{}' ORDER BY column_name",
+        column_metadata_sql(),
         escape_sql_string(schema),
         escape_sql_string(table)
     );
